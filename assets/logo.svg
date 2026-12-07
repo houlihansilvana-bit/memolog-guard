@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b120e"/><stop offset="1" stop-color="#1f3a2a"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="url(#bg)"/>
+  <!-- shield -->
+  <path d="M256 64 L408 120 V250 C408 345 343 410 256 448 C169 410 104 345 104 250 V120 Z"
+        fill="none" stroke="#7cf0a6" stroke-width="14" stroke-linejoin="round" filter="url(#glow)"/>
+  <!-- M made of candles -->
+  <g fill="#7cf0a6" stroke="#7cf0a6" stroke-width="5" filter="url(#glow)">
+    <line x1="176" y1="170" x2="176" y2="360"/><rect x="160" y="190" width="32" height="150" rx="4"/>
+    <line x1="221" y1="200" x2="221" y2="300"/><rect x="207" y="215" width="28" height="70" rx="4"/>
+    <line x1="291" y1="200" x2="291" y2="300"/><rect x="277" y="215" width="28" height="70" rx="4"/>
+    <line x1="336" y1="170" x2="336" y2="360"/><rect x="320" y="190" width="32" height="150" rx="4"/>
+  </g>
+  <g stroke="#7cf0a6" stroke-width="10" stroke-linecap="round" fill="none" filter="url(#glow)">
+    <path d="M192 196 L256 286 L320 196"/>
+  </g>
+</svg>
