@@ -4,7 +4,7 @@
 
 > Limits for AI trading agents on OKX: order size, daily cap, leverage, price sanity, loss stop.
 
-> **Experimental (v0.1). Demo trading only. Do not use with real money yet.**
+> **Experimental (v0.2). Demo trading only. Do not use with real money yet.**
 
 Open-source safety layer for AI trading agents on OKX.
 
@@ -76,11 +76,12 @@ mguard: BLOCKED
 
 Orders sent through mguard carry an OKX AI Builder Code (`builderCode` in the policy). The code costs you nothing: your trading fees stay the same. OKX shares part of the fees it already charges with the code owner. The default setup uses the Memolog code, which is how this free tool is funded. You can see the code in every audit-log line and change it in `policy.json`.
 
-## Limits of v0.1
+## Limits of v0.2
 
 - Guard protects only orders that go through it. An agent with a shell can call the OKX CLI directly or edit the policy file, so mguard is a seatbelt, not a lock. For real protection use a separate sub-account with a small balance, run the OKX MCP server with `--read-only`, and restrict the API key to the coins you trade.
-- Known issues being fixed before any live release: instrument-type checks between spot and swap, quote-sized limit orders, parallel orders racing the daily cap, demo mode enforced by profile name only, reduce-only closes blocked by the loss stop.
-- Covers spot place, swap place and swap leverage. Algo orders, bots and options are not covered yet.
+- v0.2 fixed the red-team findings: spot/swap instrument check, quote-sized limit orders, parallel orders vs the daily cap (lock), demo forced with `--demo` and `OKX_*` env stripped, closing orders always allowed, strict number parsing, exchange rejections logged.
+- Still open before live mode: loss baseline is taken at the first order of the UTC day (not 00:00), the state file can be edited by anyone with file access, no cap on total open exposure across days, leverage set outside mguard is not checked, only USDT-margined swaps.
+- Covers spot place, swap place and swap leverage. Closing orders (swap `--reduceOnly`, spot sells) are never blocked by the daily cap or the loss stop. Algo orders, bots and options are not covered yet.
 
 ## Roadmap
 

@@ -1,6 +1,6 @@
 {
   "name": "memolog-guard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Safety layer for AI trading agents on OKX: order checks, daily limits, audit log",
   "bin": { "mguard": "bin/mguard.js" },
   "scripts": { "test": "bash test/run.sh" },
