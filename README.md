@@ -34,13 +34,18 @@ npm i -g @okx_ai/okx-trade-cli          # official OKX Trade CLI
 # create a DEMO API key (Read + Trade, no Withdraw): https://www.okx.com/account/my-api?go-demo-trading=1
 # put it into ~/.okx/config.toml as profile "demo" (see the OKX Agent Trade Kit docs)
 
-git clone https://github.com/houlihansilvana-bit/memolog-guard
-cd memolog-guard && npm link            # installs the `mguard` command
+npm i -g github:houlihansilvana-bit/memolog-guard   # installs the `mguard` command
 mguard init                             # creates ~/.memolog-guard/policy.json
 mguard check
 ```
 
-Copy `skill/SKILL.md` into your agent's skills folder so the agent sends every order through `mguard`.
+Add the agent skill so the agent sends every order through `mguard`:
+
+```bash
+npx skills add houlihansilvana-bit/memolog-guard
+```
+
+Or copy `skills/memolog-guard/SKILL.md` into your agent's skills folder by hand.
 If you also connect the OKX MCP server, run it with `--read-only`.
 
 ## Usage
