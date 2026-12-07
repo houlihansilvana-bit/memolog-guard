@@ -25,6 +25,7 @@ t "equity down 40 today -> daily loss stop" 2 $G spot place --instId BTC-USDT --
 export MOCK_EQ=1000
 t "daily cap: 4x45 USD + 45 > 200 -> blocked on 5th" 0 bash -c "$G spot place --instId ETH-USDT --side buy --ordType market --sz 45 >/dev/null && $G spot place --instId ETH-USDT --side buy --ordType market --sz 45 >/dev/null && $G spot place --instId ETH-USDT --side buy --ordType market --sz 45 >/dev/null; $G spot place --instId ETH-USDT --side buy --ordType market --sz 45 >/dev/null 2>&1; [ \$? -eq 2 ]"
 t "dry run does not send" 0 bash -c "n=\$(grep -c ' place ' $MOCK_LOG); $G spot place --instId SOL-USDT --side buy --ordType market --sz 5 --dry-run >/dev/null; m=\$(grep -c ' place ' $MOCK_LOG); [ \$n -eq \$m ]"
+t "shell trick in instId -> refused" 2 $G spot place --instId "BTC-USDT&calc" --side buy --ordType market --sz 10
 lines=$(wc -l < $MGUARD_HOME/audit.jsonl)
 [ "$lines" -ge 15 ] && { echo "PASS audit log has $lines entries"; ok=$((ok+1)); } || { echo "FAIL audit log $lines"; bad=$((bad+1)); }
 echo "---- $ok passed, $bad failed"

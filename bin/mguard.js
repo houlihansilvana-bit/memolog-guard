@@ -13,7 +13,9 @@ const HOME = process.env.MGUARD_HOME || path.join(os.homedir(), '.memolog-guard'
 const POLICY = path.join(HOME, 'policy.json');
 const AUDIT = path.join(HOME, 'audit.jsonl');
 const STATE = path.join(HOME, 'state.json');
-const OKX = process.env.OKX_BIN || 'okx';
+const WIN = process.platform === 'win32';
+const OKX = process.env.OKX_BIN || (WIN ? 'okx.cmd' : 'okx');
+const SAFE = /^[A-Za-z0-9._:-]+$/;   // every value passed to okx must look like this (no shell tricks on Windows)
 
 const DEFAULT_POLICY = {
   builderCode: '',            // your OKX AI Builder Code (1-16 letters/digits). Orders are refused without it.
@@ -48,8 +50,9 @@ function parseArgs(argv) {
 
 function okx(args, profile) {
   const full = args.concat(['--json']).concat(profile ? ['--profile', profile] : []);
+  for (const x of full) if (!SAFE.test(String(x))) throw new Error('unsafe value: ' + JSON.stringify(x));
   let out;
-  try { out = execFileSync(OKX, full, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 }); }
+  try { out = execFileSync(OKX, full, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, shell: WIN && !process.env.OKX_BIN }); }
   catch (e) { throw new Error('okx ' + args.slice(0, 2).join(' ') + ' failed: ' + String((e.stderr || e.message || '')).trim().slice(0, 300)); }
   try { return JSON.parse(out); } catch (e) { throw new Error('okx ' + args.slice(0, 2).join(' ') + ' returned non-JSON'); }
 }
