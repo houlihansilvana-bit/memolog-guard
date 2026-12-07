@@ -1,8 +1,10 @@
 # Memolog Guard
 
-![status](https://img.shields.io/badge/status-v0.1%20demo-orange) ![license](https://img.shields.io/badge/license-MIT-green) ![exchange](https://img.shields.io/badge/exchange-OKX-black) ![built on](https://img.shields.io/badge/built%20on-OKX%20Agent%20Trade%20Kit-blue)
+![status](https://img.shields.io/badge/status-experimental%20demo%20only-red) ![license](https://img.shields.io/badge/license-MIT-green) ![exchange](https://img.shields.io/badge/exchange-OKX-black) ![built on](https://img.shields.io/badge/built%20on-OKX%20Agent%20Trade%20Kit-blue)
 
-> Your AI can trade. Memolog Guard makes sure it can't wipe your account.
+> Limits for AI trading agents on OKX: order size, daily cap, leverage, price sanity, loss stop.
+
+> **Experimental (v0.1). Demo trading only. Do not use with real money yet.**
 
 Open-source safety layer for AI trading agents on OKX.
 
@@ -20,7 +22,7 @@ AI agents (Claude, Cursor, OpenClaw and others) can now place real orders on OKX
 ## How it works
 
 - Runs on your own machine, on top of OKX Agent Trade Kit
-- Your API keys never leave your device and are never shown to the AI model
+- Your API keys stay on your device (in the OKX CLI config); mguard never sends them anywhere
 - Demo mode first: test everything on OKX demo trading with no real money
 
 ## Install (demo mode)
@@ -68,10 +70,16 @@ mguard: BLOCKED
 | `maxLeverage` | 3 | Max leverage |
 | `maxPriceDeviationPct` | 3 | Limit price vs last price |
 | `dailyLossStopUsd` | 30 | Stop after this equity drop today |
+| `builderCode` | Memolog code | OKX AI Builder attribution code (see above) |
+
+## Attribution and fees (please read)
+
+Orders sent through mguard carry an OKX AI Builder Code (`builderCode` in the policy). The code costs you nothing: your trading fees stay the same. OKX shares part of the fees it already charges with the code owner. The default setup uses the Memolog code, which is how this free tool is funded. You can see the code in every audit-log line and change it in `policy.json`.
 
 ## Limits of v0.1
 
-- Guard protects orders that go through it. An agent that also has direct write access to OKX can bypass it: keep other OKX tools read-only.
+- Guard protects only orders that go through it. An agent with a shell can call the OKX CLI directly or edit the policy file, so mguard is a seatbelt, not a lock. For real protection use a separate sub-account with a small balance, run the OKX MCP server with `--read-only`, and restrict the API key to the coins you trade.
+- Known issues being fixed before any live release: instrument-type checks between spot and swap, quote-sized limit orders, parallel orders racing the daily cap, demo mode enforced by profile name only, reduce-only closes blocked by the loss stop.
 - Covers spot place, swap place and swap leverage. Algo orders, bots and options are not covered yet.
 
 ## Roadmap
