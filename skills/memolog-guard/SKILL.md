@@ -104,6 +104,7 @@ Orders sent through `mguard` carry the OKX AI Builder Code from the policy. It d
 - `another mguard order is still running`: wait a few seconds and retry once.
 - `OKX Trade CLI ... too old`: `npm i -g @okx_ai/okx-trade-cli` updates it.
 - Pair not in `allowedPairs`: blocked by design; the user adds it to the policy if they want it.
+- OKX error 50123 (no trading permission): the API key is restricted by coin and misses one side of the pair, usually USDT. The user adds it in the key settings on OKX.
 - Current leverage above `maxLeverage`: the block message shows the `mguard swap leverage` command that lowers it; run it only if the user agrees.
 - Open exposure cap reached: only closing orders pass until positions shrink or the user raises `maxOpenNotionalUsd`.
 - Not covered in v0.3: algo orders (TP/SL, trailing), grid bots, options, inverse contracts. Say so rather than routing them around the guard.
