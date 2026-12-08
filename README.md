@@ -95,7 +95,7 @@ The loss stop compares equity with a baseline taken at the first mguard call of 
 ## Limits of v0.3
 
 - Guard protects only orders that go through it. An agent with a shell can call the OKX CLI directly or edit the policy and state files, so mguard is a seatbelt, not a lock. For real protection use a separate sub-account with a small balance, run the OKX MCP server with `--read-only`, and restrict the API key to the coins you trade.
-- Equity is the trading account only: moving funds between funding and trading accounts moves the baseline. Unrealized PnL is included.
+- Equity is the whole trading account, including coins you simply hold there: if long-term holdings sit on the same account, their price moves alone can trip the loss stop. Give the agent its own sub-account. Moving funds between funding and trading accounts moves the baseline. Unrealized PnL is included.
 - Open exposure counts filled positions and holdings. Unfilled limit orders count only toward the daily cap.
 - Covers spot place, swap place and swap leverage on USDT-margined (linear) swaps and USDT/USDC spot pairs. Closing orders (swap `--reduceOnly`, spot sells) are never blocked by the daily cap, the exposure cap or the loss stop. Algo orders (TP/SL), bots, options and inverse contracts are not covered yet.
 
