@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Memolog Guard v0.2: limits between an AI agent and the OKX Trade CLI.
+// Memolog Guard v0.3: limits between an AI agent and the OKX Trade CLI.
 // Every order-producing command goes through policy checks, gets the AI Builder Code, and is written to an audit log.
 // Usage: mguard init | mguard check | mguard spot place ... | mguard swap place ... | mguard swap leverage ... | mguard log [n]
 // Add --dry-run to see the decision without sending the order.
 // v0.2 (red-team fixes): instrument type bound to the route, tgtCcy only on spot market orders, lock + reserve against
 // parallel orders, demo/live forced by flag and OKX_* env stripped, closing orders always allowed, strict argument parsing,
 // exchange rejections (sCode) logged as REJECTED, dev-only env overrides.
+// v0.3: loss baseline at the first call of the UTC day, open exposure cap, current leverage checked before swap orders.
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -31,7 +32,9 @@ const DEFAULT_POLICY = {
   maxDailyUsd: 200,           // max total notional of opening orders per UTC day, USD
   maxLeverage: 3,             // max leverage for swaps
   maxPriceDeviationPct: 3,    // limit price may differ from the last price by at most this %
-  dailyLossStopUsd: 30,       // no new opening orders after equity fell this much since the first order of the UTC day
+  dailyLossStopUsd: 30,       // no new opening orders after equity fell this much since the first mguard call of the UTC day
+  maxOpenNotionalUsd: 500,    // max total open exposure: swap positions + spot holdings of allowedPairs bases, USD
+  countSpotHoldings: true,    // false = spot coins already on the account (long-term holdings, demo starter coins) do not count as exposure
 };
 
 function die(msg, code) { process.stderr.write('mguard: ' + msg + '\n'); process.exit(code || 1); }
@@ -114,10 +117,11 @@ function loadPolicy() {
   if (!p) die('no policy. Run: mguard init');
   const q = { ...DEFAULT_POLICY, ...p };
   const bad = [];
-  for (const k of ['maxOrderUsd', 'maxDailyUsd', 'maxLeverage', 'maxPriceDeviationPct', 'dailyLossStopUsd'])
+  for (const k of ['maxOrderUsd', 'maxDailyUsd', 'maxLeverage', 'maxPriceDeviationPct', 'dailyLossStopUsd', 'maxOpenNotionalUsd'])
     if (!(typeof q[k] === 'number' && q[k] > 0)) bad.push(k + ' must be a positive number');
   if (!Array.isArray(q.allowedPairs) || !q.allowedPairs.every(x => SAFE.test(String(x)))) bad.push('allowedPairs must be a list of instrument IDs');
   if (typeof q.allowLive !== 'boolean') bad.push('allowLive must be true or false');
+  if (typeof q.countSpotHoldings !== 'boolean') bad.push('countSpotHoldings must be true or false');
   if (!SAFE.test(String(q.profile))) bad.push('profile is invalid');
   if (bad.length) die('policy error in ' + POLICY + ':\n- ' + bad.join('\n- '));
   return q;
@@ -132,9 +136,31 @@ function checkCommon(p, o, kind) {
     if (!p.allowedPairs.includes(String(o.instId))) problems.push(o.instId + ' is not in allowedPairs');
     const isSwap = /-SWAP$/.test(String(o.instId));
     if (kind === 'spot' && (isSwap || !/^[A-Z0-9]+-[A-Z0-9]+$/.test(String(o.instId)))) problems.push(o.instId + ' is not a spot pair: use the matching route');
+    else if (kind === 'spot' && !/-(USDT|USDC)$/.test(String(o.instId))) problems.push(o.instId + ': only USDT or USDC quoted spot pairs are supported (limits are in USD)');
     if (kind === 'swap' && !isSwap) problems.push(o.instId + ' is not a perpetual swap (must end with -SWAP)');
   }
   return problems;
+}
+
+// open exposure in USD: all swap positions (|notionalUsd|) + spot holdings of the base coins in allowedPairs (eqUsd)
+function openExposure(p, bal, problems) {
+  let pos;
+  try { pos = okx(['account', 'positions', '--instType', 'SWAP'], p); } catch (e) { problems.push('cannot read open positions: ' + e.message); return null; }
+  let total = 0;
+  for (const x of Array.isArray(pos) ? pos : []) {
+    if (Number(x.pos) === 0) continue;
+    const v = Math.abs(Number(x.notionalUsd));
+    if (!Number.isFinite(v)) { problems.push('position ' + x.instId + ' has no notionalUsd'); return null; }
+    total += v;
+  }
+  const bases = new Set(p.allowedPairs.filter(x => !/-SWAP$/.test(x)).map(x => x.split('-')[0]).filter(c => c !== 'USDT' && c !== 'USDC'));
+  for (const d of p.countSpotHoldings && Array.isArray(bal.details) ? bal.details : []) {
+    if (!bases.has(d.ccy)) continue;
+    const v = Number(d.eqUsd);
+    if (!Number.isFinite(v)) { problems.push('balance of ' + d.ccy + ' has no eqUsd'); return null; }
+    total += Math.max(0, v);
+  }
+  return total;
 }
 
 function placeOrder(kind, o, dry) {
@@ -146,6 +172,7 @@ function placeOrder(kind, o, dry) {
   if (o.px !== undefined && !(NUM.test(String(o.px)) && Number(o.px) > 0)) problems.push('--px must be a plain positive number');
   const market = o.ordType === 'market';
   if (o.ordType !== undefined && !market && o.px === undefined) problems.push('--px is required for ' + o.ordType + ' orders');
+  if (market && o.px !== undefined) problems.push('--px is not allowed on market orders');
   if (o.tgtCcy !== undefined && !(kind === 'spot' && market)) problems.push('--tgtCcy is only allowed on spot market orders');
   if (o.tgtCcy !== undefined && !['base_ccy', 'quote_ccy'].includes(o.tgtCcy)) problems.push('--tgtCcy must be base_ccy or quote_ccy');
   if (o.reduceOnly && kind !== 'swap') problems.push('--reduceOnly is only for swaps');
@@ -179,18 +206,33 @@ function placeOrder(kind, o, dry) {
     }
     const st = readJson(STATE, {});
     if (st.day !== today()) { st.day = today(); st.startEq = null; st.notional = 0; }
+    let exposure = null;
     if (!problems.length && !closing) {
-      let eq = null;
-      try { eq = Number(first(okx(['account', 'balance'], p)).totalEq); } catch (e) { problems.push('cannot read account equity: ' + e.message); }
+      let bal = null;
+      try { bal = first(okx(['account', 'balance'], p)); } catch (e) { problems.push('cannot read account equity: ' + e.message); }
+      const eq = bal ? Number(bal.totalEq) : NaN;
       if (Number.isFinite(eq)) {
-        if (st.startEq === null) st.startEq = eq;
+        if (st.startEq === null) { st.startEq = eq; writeJson(STATE, st); }   // baseline = first equity seen today, kept even if this order is blocked
         const drop = st.startEq - eq;
         if (drop >= p.dailyLossStopUsd) problems.push('daily loss stop: equity down ' + drop.toFixed(2) + ' USD today (limit ' + p.dailyLossStopUsd + '). Closing orders still work.');
       } else if (!problems.length) problems.push('account equity is not a number');
       if (notional !== null && (st.notional || 0) + notional > p.maxDailyUsd) problems.push('daily notional would be ' + ((st.notional || 0) + notional).toFixed(2) + ' USD > maxDailyUsd ' + p.maxDailyUsd);
+      if (bal && notional !== null) {
+        exposure = openExposure(p, bal, problems);
+        if (exposure !== null && exposure + notional > p.maxOpenNotionalUsd) problems.push('open exposure would be ' + (exposure + notional).toFixed(2) + ' USD > maxOpenNotionalUsd ' + p.maxOpenNotionalUsd + ' (swap positions + spot holdings). Closing orders still work.');
+      }
+      if (kind === 'swap' && !problems.length) {
+        const mgnMode = o.tdMode || 'cross';
+        let lev = [];
+        try { lev = okx(['swap', 'get-leverage', '--instId', o.instId, '--mgnMode', mgnMode], p); } catch (e) { problems.push('cannot read current leverage: ' + e.message); }
+        const rows = (Array.isArray(lev) ? lev : []).filter(r => !o.posSide || !r.posSide || r.posSide === 'net' || r.posSide === o.posSide);
+        const cur = Math.max(...rows.map(r => Number(r.lever)).filter(Number.isFinite));
+        if (!problems.length && !(cur > 0)) problems.push('current leverage for ' + o.instId + ' is unknown');
+        else if (cur > p.maxLeverage) problems.push('current leverage on ' + o.instId + ' is ' + cur + 'x > maxLeverage ' + p.maxLeverage + 'x. Lower it first: mguard swap leverage --instId ' + o.instId + ' --lever ' + p.maxLeverage + ' --mgnMode ' + mgnMode);
+      }
     }
 
-    const rec = { action: kind + ' place', instId: o.instId, side: o.side, ordType: o.ordType, sz: o.sz, px: o.px, tgtCcy, reduceOnly: !!o.reduceOnly, closing, last, notionalUsd: notional === null ? null : Math.round(notional * 100) / 100, profile: p.profile, mode: p.allowLive ? 'live' : 'demo' };
+    const rec = { action: kind + ' place', instId: o.instId, side: o.side, ordType: o.ordType, sz: o.sz, px: o.px, tgtCcy, reduceOnly: !!o.reduceOnly, closing, last, notionalUsd: notional === null ? null : Math.round(notional * 100) / 100, openExposureUsd: exposure === null ? undefined : Math.round(exposure * 100) / 100, profile: p.profile, mode: p.allowLive ? 'live' : 'demo' };
     if (problems.length) { audit({ ...rec, decision: 'BLOCKED', reasons: problems }); die('BLOCKED\n- ' + problems.join('\n- '), 2); }
     if (dry) { audit({ ...rec, decision: 'DRY_RUN_OK' }); console.log(JSON.stringify({ decision: 'OK (dry run, not sent)', ...rec }, null, 2)); return; }
 
@@ -238,6 +280,7 @@ function main() {
   const [a, b] = pos;
   if (a === 'init') {
     if (fs.existsSync(POLICY) && !opt.force) die('policy already exists: ' + POLICY + ' (use --force to overwrite)');
+    if (opt.builderCode !== undefined && !/^[A-Za-z0-9]{1,16}$/.test(String(opt.builderCode))) die('--builderCode must be 1-16 letters/digits');
     writeJson(POLICY, { ...DEFAULT_POLICY, builderCode: opt.builderCode || '' });
     console.log('Created ' + POLICY + '\nEdit it: set builderCode, check limits. Every call runs in demo trading until you set allowLive: true.');
     return;
@@ -248,7 +291,21 @@ function main() {
     try { cli = execFileSync(WIN ? 'cmd.exe' : okxPath(), WIN ? ['/c', okxPath(), '--version'] : ['--version'], { encoding: 'utf8', env: childEnv() }).trim(); } catch (e) { problems.push('OKX Trade CLI not found or not working'); }
     const v = (String(cli).match(/(\d+)\.(\d+)\.(\d+)/) || []).slice(1).map(Number);
     if (v.length && (v[0] < 1 || (v[0] === 1 && (v[1] < 4 || (v[1] === 4 && v[2] < 4))))) problems.push('OKX Trade CLI ' + v.join('.') + ' is too old: need 1.4.4+ for --aiBuilderCode');
-    console.log(JSON.stringify({ policy: POLICY, mode: p.allowLive ? 'live' : 'demo', okxCli: cli, ok: !problems.length, problems }, null, 2));
+    // also fixes today's loss baseline (run it from cron just after 00:00 UTC) and shows open exposure
+    let equity = null, exposure = null, baseline = null;
+    if (cli) withLock(() => {
+      let bal = null;
+      try { bal = first(okx(['account', 'balance'], p)); } catch (e) { problems.push('cannot read account equity: ' + e.message); }
+      equity = bal ? Number(bal.totalEq) : null;
+      if (Number.isFinite(equity)) {
+        const st = readJson(STATE, {});
+        if (st.day !== today()) { st.day = today(); st.startEq = null; st.notional = 0; }
+        if (st.startEq === null) { st.startEq = equity; writeJson(STATE, st); }
+        baseline = st.startEq;
+        exposure = openExposure(p, bal, problems);
+      } else if (bal) problems.push('account equity is not a number');
+    });
+    console.log(JSON.stringify({ policy: POLICY, mode: p.allowLive ? 'live' : 'demo', okxCli: cli, equityUsd: equity, todayBaselineUsd: baseline, openExposureUsd: exposure === null ? null : Math.round(exposure * 100) / 100, maxOpenNotionalUsd: p.maxOpenNotionalUsd, ok: !problems.length, problems }, null, 2));
     return;
   }
   if (a === 'log') {

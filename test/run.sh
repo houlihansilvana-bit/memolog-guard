@@ -51,5 +51,27 @@ for i in 1 2 3 4 5 6 7 8; do MOCK_SLOW=1 MGUARD_HOME=$H2 $G spot place --instId 
 sent=$(grep -c '"SENT"' $H2/audit.jsonl); blocked=$(grep -c '"BLOCKED"' $H2/audit.jsonl); total=$(node -e "console.log(require('$H2/state.json').notional)")
 c "C3 8 parallel x45 USD with 200 cap: 4 sent, 4 blocked, state 180 (got sent=$sent blocked=$blocked state=$total)" bash -c "[ $sent -eq 4 ] && [ $blocked -eq 4 ] && [ $total = 180 ]"
 t "dry run does not send" 0 bash -c "n=\$(grep -c ' place ' $MOCK_LOG); $G spot place --instId SOL-USDT --side buy --ordType market --sz 5 --dry-run >/dev/null; m=\$(grep -c ' place ' $MOCK_LOG); [ \$n -eq \$m ]"
+echo "--- before live mode: baseline, exposure, leverage"
+H3=$(mktemp -d); MGUARD_HOME=$H3 $G init >/dev/null; MGUARD_HOME=$H3 setcode
+MOCK_EQ=1000 MGUARD_HOME=$H3 $G check >/dev/null 2>&1
+c "check fixes today's baseline (1000)" bash -c "[ \$(node -e \"console.log(require('$H3/state.json').startEq)\") = 1000 ]"
+t "H2 equity down 40 vs check baseline, first order of the day -> loss stop" 2 env MOCK_EQ=960 MGUARD_HOME=$H3 $G spot place --instId BTC-USDT --side buy --ordType market --sz 10
+H4=$(mktemp -d); MGUARD_HOME=$H4 $G init >/dev/null; MGUARD_HOME=$H4 setcode
+MOCK_EQ=1000 MGUARD_HOME=$H4 $G spot place --instId PEPE-USDT --side buy --ordType market --sz 10 >/dev/null 2>&1
+MOCK_EQ=1000 MGUARD_HOME=$H4 $G spot place --instId BTC-USDT --side buy --ordType market --sz 10 --dry-run >/dev/null 2>&1
+c "H2 baseline kept from a dry run (not only from a sent order)" bash -c "[ \$(node -e \"console.log(require('$H4/state.json').startEq)\") = 1000 ]"
+t "H3 swap positions 480 USD + 30 USD order > 500 cap -> blocked" 2 env MOCK_POS='[{"instId":"ETH-USDT-SWAP","pos":"2","notionalUsd":"480"}]' $G swap place --instId BTC-USDT-SWAP --side buy --ordType market --sz 0.05 --tdMode cross
+t "H3 spot BTC holding 490 USD + 20 USD buy > 500 cap -> blocked" 2 env MOCK_BTC_USD=490 $G spot place --instId BTC-USDT --side buy --ordType market --sz 20
+t "H3 exposure 400 USD + 20 USD buy -> sent" 0 env MOCK_BTC_USD=400 $G spot place --instId BTC-USDT --side buy --ordType market --sz 20
+t "H3 short position counts as exposure too" 2 env MOCK_POS='[{"instId":"ETH-USDT-SWAP","pos":"-2","notionalUsd":"-490"}]' $G spot place --instId BTC-USDT --side buy --ordType market --sz 20
+t "H3 closing order allowed above the exposure cap" 0 env MOCK_POS='[{"instId":"BTC-USDT-SWAP","pos":"1","notionalUsd":"900"}]' $G swap place --instId BTC-USDT-SWAP --side sell --ordType market --sz 0.05 --tdMode cross --reduceOnly
+t "H4 current leverage 20x set outside mguard -> swap order blocked" 2 env MOCK_LEVER=20 $G swap place --instId BTC-USDT-SWAP --side buy --ordType market --sz 0.05 --tdMode cross
+t "H4 unknown current leverage -> blocked (fail closed)" 2 env MOCK_LEVER=none $G swap place --instId BTC-USDT-SWAP --side buy --ordType market --sz 0.05 --tdMode cross
+c "H4 leverage read with the order's margin mode" grep -q -- "swap get-leverage --instId BTC-USDT-SWAP --mgnMode cross" $MOCK_LOG
+t "H7 non-USD quote pair (ETH-BTC) -> blocked" 2 bash -c "node -e \"const f=process.env.MGUARD_HOME+'/policy.json';const p=require(f);p.allowedPairs.push('ETH-BTC');require('fs').writeFileSync(f,JSON.stringify(p))\" && $G spot place --instId ETH-BTC --side buy --ordType limit --sz 0.01 --px 0.05"
+t "countSpotHoldings false: spot BTC 490 USD ignored, 20 USD buy -> sent" 0 bash -c "H5=\$(mktemp -d); MGUARD_HOME=\$H5 $G init --builderCode MEMO1 >/dev/null && node -e \"const f='\$H5/policy.json';const p=require(f);p.countSpotHoldings=false;require('fs').writeFileSync(f,JSON.stringify(p))\" && MOCK_BTC_USD=490 MGUARD_HOME=\$H5 $G spot place --instId BTC-USDT --side buy --ordType market --sz 20"
+t "M3 --px on a market order -> blocked" 2 $G spot place --instId BTC-USDT --side buy --ordType market --sz 10 --px 60000
+t "init with invalid builder code -> refused" 1 env MGUARD_HOME=$(mktemp -d) $G init --builderCode 'bad code!'
+c "check shows open exposure" bash -c "MOCK_BTC_USD=123 $G check | grep -q '\"openExposureUsd\": 123'"
 echo "---- $ok passed, $bad failed"
 [ $bad -eq 0 ]
