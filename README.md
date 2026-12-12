@@ -4,7 +4,7 @@
 
 > Limits for AI trading agents on OKX: order size, daily cap, leverage, price sanity, loss stop.
 
-> **Experimental (v0.3). Start on demo trading. If you go live, use a separate sub-account with a small balance.**
+> **Experimental (v0.3.1). Start on demo trading. If you go live, use a separate sub-account with a small balance.**
 
 Open-source safety layer for AI trading agents on OKX.
 
@@ -31,11 +31,11 @@ AI agents (Claude, Cursor, OpenClaw and others) can now place real orders on OKX
 Requirements: Node.js 18+, the official OKX Trade CLI with a **demo** profile.
 
 ```bash
-npm i -g @okx_ai/okx-trade-cli          # official OKX Trade CLI
+npm i -g @okx_ai/okx-trade-cli@1.5.2    # official OKX Trade CLI
 # create a DEMO API key (Read + Trade, no Withdraw): https://www.okx.com/account/my-api?go-demo-trading=1
 # put it into ~/.okx/config.toml as profile "demo" (see the OKX Agent Trade Kit docs)
 
-npm i -g github:houlihansilvana-bit/memolog-guard   # installs the `mguard` command
+npm i -g github:houlihansilvana-bit/memolog-guard#v0.3.1   # installs the `mguard` command
 mguard init                             # creates ~/.memolog-guard/policy.json
 mguard check
 ```
@@ -78,11 +78,11 @@ mguard: BLOCKED
 | `dailyLossStopUsd` | 30 | Stop after this equity drop since the first mguard call of the UTC day |
 | `maxOpenNotionalUsd` | 500 | Max total open exposure: swap positions + spot holdings of your pairs' coins |
 | `countSpotHoldings` | `true` | Set `false` if coins already on the account (long-term holdings, demo starter coins) should not count as exposure |
-| `builderCode` | Memolog code | OKX AI Builder attribution code (see above) |
+| `builderCode` | empty for now | OKX AI Builder attribution code (see "How this project is funded") |
 
 ## Attribution and fees (please read)
 
-Orders sent through mguard carry an OKX AI Builder Code (`builderCode` in the policy). The code costs you nothing: your trading fees stay the same. OKX shares part of the fees it already charges with the code owner. The default setup uses the Memolog code, which is how this free tool is funded. You can see the code in every audit-log line and change it in `policy.json`.
+Orders sent through mguard carry an OKX AI Builder Code (`builderCode` in the policy). The code costs you nothing: your trading fees stay the same. OKX shares part of the fees it already charges with the code owner. Memolog's own code becomes the default once OKX approves it (the application is pending); that is how this free tool is funded. Until then orders are refused until you set a code. `mguard check` shows the active code, every audit-log line records it, and you can change it in `policy.json`.
 
 ## Daily loss stop: run `check` after midnight UTC
 
@@ -92,13 +92,20 @@ The loss stop compares equity with a baseline taken at the first mguard call of 
 5 0 * * * mguard check >/dev/null 2>&1
 ```
 
-## Limits of v0.3
+## Limits of v0.3.1
 
 - Guard protects only orders that go through it. An agent with a shell can call the OKX CLI directly or edit the policy and state files, so mguard is a seatbelt, not a lock. For real protection use a separate sub-account with a small balance, run the OKX MCP server with `--read-only`, and restrict the API key to the coins you trade. If you restrict the key by coin, include the quote currency (USDT) too, otherwise OKX refuses every order with error 50123.
 - OKX does not validate the Builder Code when an order is placed: a mistyped code is accepted and stored as the order tag, but nothing is attributed. Copy the code exactly and check the first order in the AI Builder dashboard.
 - Equity is the whole trading account, including coins you simply hold there: if long-term holdings sit on the same account, their price moves alone can trip the loss stop. Give the agent its own sub-account. Moving funds between funding and trading accounts moves the baseline. Unrealized PnL is included.
 - Open exposure counts filled positions and holdings. Unfilled limit orders count only toward the daily cap.
-- Covers spot place, swap place and swap leverage on USDT-margined (linear) swaps and USDT/USDC spot pairs. Closing orders (swap `--reduceOnly`, spot sells) are never blocked by the daily cap, the exposure cap or the loss stop. Algo orders (TP/SL), bots, options and inverse contracts are not covered yet.
+- Covers spot place, swap place and swap leverage on USDT-margined (linear) swaps and USDT/USDC spot pairs. Closing orders (spot sells, and swap `--reduceOnly` orders that really reduce an open position) are never blocked by the daily cap, the exposure cap or the loss stop. Algo orders (TP/SL), bots, options and inverse contracts are not covered yet.
+
+### Changes in v0.3.1 (independent red-team review, 12 Dec 2026)
+- A swap `--reduceOnly` order counts as closing only if it really reduces an open position on the account. In long/short (hedge) mode OKX ignores `--reduceOnly`, so before this fix the flag could open a position that skipped every limit.
+- If the reply to an order is lost (timeout), the amount stays counted in the daily cap and the result is logged as `UNKNOWN`; only a clear OKX rejection returns it.
+- The lock is owner-checked and refreshed, so slow OKX replies can no longer let two orders run at once.
+- Empty or zero equity no longer becomes the loss-stop baseline; odd OKX replies block instead of counting as zero exposure.
+- Each command accepts only its own flags (unknown flags such as TP/SL prices are refused, not dropped); swap `tdMode`, `posSide` and `ordType` are checked; unknown policy keys are refused.
 
 ### Changes in v0.3
 - Loss baseline is fixed at the first mguard call of the day, not only at the first sent order; `mguard check` fixes it too and shows equity, baseline and open exposure.

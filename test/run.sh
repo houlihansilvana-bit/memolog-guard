@@ -42,7 +42,7 @@ MOCK_SCODE=51008 $G spot place --instId SOL-USDT --side buy --ordType market --s
 c "exchange rejection (sCode) -> exit 3, logged REJECTED" bash -c "[ $code -eq 3 ] && grep -q REJECTED $MGUARD_HOME/audit.jsonl"
 export MOCK_EQ=960
 t "equity down 40 today -> daily loss stop for opening orders" 2 $G spot place --instId BTC-USDT --side buy --ordType market --sz 10
-t "H1 reduce-only close still allowed after loss stop" 0 $G swap place --instId BTC-USDT-SWAP --side sell --ordType market --sz 0.05 --tdMode cross --reduceOnly
+t "H1 reduce-only close still allowed after loss stop" 0 env MOCK_POS='[{"instId":"BTC-USDT-SWAP","posSide":"net","pos":"1","notionalUsd":"600"}]' $G swap place --instId BTC-USDT-SWAP --side sell --ordType market --sz 0.05 --tdMode cross --reduceOnly
 t "H1 spot sell still allowed after loss stop" 0 $G spot place --instId BTC-USDT --side sell --ordType market --sz 0.0003
 export MOCK_EQ=1000
 echo "--- C3 parallel orders vs daily cap"
@@ -73,5 +73,33 @@ t "countSpotHoldings false: spot BTC 490 USD ignored, 20 USD buy -> sent" 0 bash
 t "M3 --px on a market order -> blocked" 2 $G spot place --instId BTC-USDT --side buy --ordType market --sz 10 --px 60000
 t "init with invalid builder code -> refused" 1 env MGUARD_HOME=$(mktemp -d) $G init --builderCode 'bad code!'
 c "check shows open exposure" bash -c "MOCK_BTC_USD=123 $G check | grep -q '\"openExposureUsd\": 123'"
+echo "--- red-team v0.3 regressions (12.12)"
+H6=$(mktemp -d); MGUARD_HOME=$H6 $G init --builderCode MEMO1 >/dev/null
+R="env MGUARD_HOME=$H6 MOCK_EQ=900"
+HEDGE_LONG='[{"instId":"BTC-USDT-SWAP","posSide":"long","pos":"1","notionalUsd":"600"}]'
+t "C1 hedge: buy long --reduceOnly with no position -> blocked (OKX would open it)" 2 $R MOCK_LEVER=20 $G swap place --instId BTC-USDT-SWAP --side buy --posSide long --ordType market --sz 5 --tdMode cross --reduceOnly
+t "C1 hedge: buy long --reduceOnly with a long open (adds, not reduces) -> blocked" 2 $R MOCK_POS="$HEDGE_LONG" $G swap place --instId BTC-USDT-SWAP --side buy --posSide long --ordType market --sz 0.5 --tdMode cross --reduceOnly
+t "C1 hedge: sell long --reduceOnly against an open long -> allowed as closing" 0 $R MOCK_POS="$HEDGE_LONG" $G swap place --instId BTC-USDT-SWAP --side sell --posSide long --ordType market --sz 0.5 --tdMode cross --reduceOnly
+t "C1 net: reduceOnly bigger than the open position -> blocked" 2 $R MOCK_POS='[{"instId":"BTC-USDT-SWAP","posSide":"net","pos":"0.2","notionalUsd":"120"}]' $G swap place --instId BTC-USDT-SWAP --side sell --ordType market --sz 0.5 --tdMode cross --reduceOnly
+H7=$(mktemp -d); MGUARD_HOME=$H7 $G init --builderCode MEMO1 >/dev/null
+t "H1 timeout after send -> exit 3 UNKNOWN" 3 env MGUARD_HOME=$H7 MOCK_TIMEOUT=1 $G spot place --instId BTC-USDT --side buy --ordType market --sz 45
+c "H1 unknown result keeps the daily reservation (45)" bash -c "[ \$(node -e \"console.log(require('$H7/state.json').notional)\") = 45 ] && grep -q UNKNOWN $H7/audit.jsonl"
+t "M4 sCode rejection with exit 1 (real CLI) -> REJECTED, reservation returned" 3 env MGUARD_HOME=$H7 MOCK_SCODE=51008 $G spot place --instId BTC-USDT --side buy --ordType market --sz 20
+c "M4 rejected order not counted (still 45)" bash -c "[ \$(node -e \"console.log(require('$H7/state.json').notional)\") = 45 ] && grep -q REJECTED $H7/audit.jsonl"
+H8=$(mktemp -d); MGUARD_HOME=$H8 $G init --builderCode MEMO1 >/dev/null
+t "M1 empty equity -> blocked, no baseline" 2 env MGUARD_HOME=$H8 MOCK_EQ=empty $G spot place --instId BTC-USDT --side buy --ordType market --sz 10
+c "M1 baseline not poisoned by an empty read" bash -c "[ ! -f $H8/state.json ] || [ \$(node -e \"console.log(require('$H8/state.json').startEq)\") = null ]"
+t "M2 positions reply not a list -> blocked" 2 env MOCK_POS='{"x":1}' $G spot place --instId BTC-USDT --side buy --ordType market --sz 10
+t "M2 open position with empty notionalUsd -> blocked" 2 env MOCK_POS='[{"instId":"ETH-USDT-SWAP","pos":"1","notionalUsd":""}]' $G spot place --instId BTC-USDT --side buy --ordType market --sz 10
+t "M3 unknown flag (--slTriggerPx) -> blocked, not silently dropped" 2 $G swap place --instId BTC-USDT-SWAP --side buy --ordType market --sz 0.05 --tdMode cross --slTriggerPx 59000
+t "M3 swap --tdMode cash -> blocked" 2 $G swap place --instId BTC-USDT-SWAP --side buy --ordType market --sz 0.05 --tdMode cash
+t "M3 --ordType elp -> blocked" 2 $G spot place --instId BTC-USDT --side buy --ordType elp --sz 10 --px 60000
+t "L6 unknown policy key (typo) -> refused" 1 bash -c "H9=\$(mktemp -d); MGUARD_HOME=\$H9 $G init --builderCode MEMO1 >/dev/null && node -e \"const f='\$H9/policy.json';const p=require(f);p.maxOrderUSD=1;require('fs').writeFileSync(f,JSON.stringify(p))\" && MGUARD_HOME=\$H9 $G spot place --instId BTC-USDT --side buy --ordType market --sz 10"
+c "check shows the active builder code" bash -c "$G check | grep -q '\"builderCode\": \"MEMO1\"'"
+HL=$(mktemp -d); MGUARD_HOME=$HL $G init --builderCode MEMO1 >/dev/null; echo other > $HL/lock; touch -d '-400 seconds' $HL/lock
+t "H2 lock untouched 400 s -> stale, order goes through" 0 env MGUARD_HOME=$HL $G spot place --instId BTC-USDT --side buy --ordType market --sz 10
+echo other > $HL/lock; touch -d '-120 seconds' $HL/lock
+t "H2 lock 120 s old is not stolen (was 60 s) -> busy after waiting" 4 env MGUARD_HOME=$HL $G spot place --instId BTC-USDT --side buy --ordType market --sz 10
+c "H2 foreign lock not deleted by the waiting process" bash -c "[ \$(cat $HL/lock) = other ]"
 echo "---- $ok passed, $bad failed"
 [ $bad -eq 0 ]

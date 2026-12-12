@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Memolog Guard v0.3: limits between an AI agent and the OKX Trade CLI.
+// Memolog Guard v0.3.1: limits between an AI agent and the OKX Trade CLI.
 // Every order-producing command goes through policy checks, gets the AI Builder Code, and is written to an audit log.
 // Usage: mguard init | mguard check | mguard spot place ... | mguard swap place ... | mguard swap leverage ... | mguard log [n]
 // Add --dry-run to see the decision without sending the order.
@@ -7,6 +7,8 @@
 // parallel orders, demo/live forced by flag and OKX_* env stripped, closing orders always allowed, strict argument parsing,
 // exchange rejections (sCode) logged as REJECTED, dev-only env overrides.
 // v0.3: loss baseline at the first call of the UTC day, open exposure cap, current leverage checked before swap orders.
+// v0.3.1 (red-team fixes): reduceOnly counts as closing only against a real open position, unknown send results keep the
+// daily reservation, owner-checked lock, strict numbers in OKX replies, allowed flags per command, policy key check.
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -49,24 +51,42 @@ function audit(rec) { fs.mkdirSync(HOME, { recursive: true }); fs.appendFileSync
 function today() { return new Date().toISOString().slice(0, 10); }
 function sleep(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 
-// one order at a time: parallel calls wait for the lock (stale lock older than 60 s is removed)
+// one order at a time: parallel calls wait for the lock. The lock holds a random token: only its owner removes it,
+// the owner refreshes it before every okx call, and a lock untouched for 5 minutes (longer than any order) counts as stale.
+let LOCK_TOKEN = null;
+function touchLock() { if (LOCK_TOKEN) try { const t = new Date(); fs.utimesSync(LOCK, t, t); } catch (e) { /* ok */ } }
 function withLock(fn) {
   fs.mkdirSync(HOME, { recursive: true });
+  const token = process.pid + '-' + Math.random().toString(36).slice(2);
   let fd = null;
   for (let i = 0; i < 300 && fd === null; i++) {
-    try { fd = fs.openSync(LOCK, 'wx'); }
+    try { fd = fs.openSync(LOCK, 'wx'); fs.writeSync(fd, token); }
     catch (e) {
-      try { if (Date.now() - fs.statSync(LOCK).mtimeMs > 60000) fs.unlinkSync(LOCK); } catch (e2) { /* gone */ }
+      try { if (Date.now() - fs.statSync(LOCK).mtimeMs > 300000) fs.unlinkSync(LOCK); } catch (e2) { /* gone */ }
       sleep(100);
     }
   }
   if (fd === null) die('another mguard order is still running (lock busy), try again', 4);
-  const release = () => { try { fs.closeSync(fd); } catch (e) { /* ok */ } try { fs.unlinkSync(LOCK); } catch (e) { /* ok */ } };
+  LOCK_TOKEN = token;
+  const release = () => {
+    try { fs.closeSync(fd); } catch (e) { /* ok */ }
+    try { if (fs.readFileSync(LOCK, 'utf8') === token) fs.unlinkSync(LOCK); } catch (e) { /* ok */ }
+    LOCK_TOKEN = null;
+  };
   process.on('exit', release);          // die() calls process.exit inside fn, so release on exit too
   try { return fn(); } finally { release(); process.removeListener('exit', release); }
 }
 
 const BOOL = new Set(['reduceOnly', 'dry-run', 'force']);
+// flags each command accepts (profile, aiBuilderCode, tag, demo, live get their own message from checkCommon)
+const POLICY_FLAGS = ['profile', 'aiBuilderCode', 'tag', 'demo', 'live'];
+const ALLOWED = {
+  'spot place': ['instId', 'side', 'ordType', 'sz', 'px', 'tgtCcy'],
+  'swap place': ['instId', 'side', 'ordType', 'sz', 'px', 'tdMode', 'posSide', 'reduceOnly'],
+  'swap leverage': ['instId', 'lever', 'mgnMode', 'posSide'],
+};
+function unknownFlags(cmd, o) { return Object.keys(o).filter(k => !ALLOWED[cmd].includes(k) && !POLICY_FLAGS.includes(k)).map(k => '--' + k + ' is not supported by mguard ' + cmd + ' (nothing was sent)'); }
+const ORD_TYPES = ['market', 'limit', 'post_only', 'fok', 'ioc'];
 function parseArgs(argv) {
   const pos = [], opt = {}, bad = [];
   for (let i = 0; i < argv.length; i++) {
@@ -101,15 +121,22 @@ function okx(args, p) {
   const full = args.concat(['--json', '--profile', p.profile, p.allowLive ? '--live' : '--demo']);
   for (const x of full) if (!SAFE.test(String(x))) throw new Error('unsafe value: ' + JSON.stringify(x));
   const bin = okxPath();
+  touchLock();
   const useShell = WIN && !(DEV && process.env.OKX_BIN);
   let out;
   try {
     out = useShell
       ? execFileSync('"' + bin + '"', full, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, shell: true, env: childEnv(), cwd: os.homedir() })
       : execFileSync(bin, full, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, env: childEnv() });
-  } catch (e) { throw new Error('okx ' + args.slice(0, 2).join(' ') + ' failed: ' + String((e.stderr || e.message || '')).trim().slice(0, 300)); }
+  } catch (e) {
+    const err = new Error('okx ' + args.slice(0, 2).join(' ') + ' failed: ' + String((e.stderr || e.message || '')).trim().slice(0, 300));
+    try { err.okxResult = JSON.parse(e.stdout); } catch (e2) { /* no JSON on stdout */ }   // the real CLI prints sCode errors to stdout and exits 1
+    throw err;
+  }
   try { return JSON.parse(out); } catch (e) { throw new Error('okx ' + args.slice(0, 2).join(' ') + ' returned non-JSON'); }
 }
+// strict number from an OKX reply: a non-empty numeric string or a number, never '' or null
+function num(v) { return (typeof v === 'number' || (typeof v === 'string' && /^-?(?:\d+|\d*\.\d+)(?:[eE][-+]?\d+)?$/.test(v))) ? Number(v) : NaN; }
 const first = r => (Array.isArray(r) ? r[0] : (r && Array.isArray(r.data) ? r.data[0] : r)) || {};
 
 function loadPolicy() {
@@ -117,6 +144,7 @@ function loadPolicy() {
   if (!p) die('no policy. Run: mguard init');
   const q = { ...DEFAULT_POLICY, ...p };
   const bad = [];
+  for (const k of Object.keys(p)) if (!(k in DEFAULT_POLICY)) bad.push('unknown key ' + k + ' (typo?)');
   for (const k of ['maxOrderUsd', 'maxDailyUsd', 'maxLeverage', 'maxPriceDeviationPct', 'dailyLossStopUsd', 'maxOpenNotionalUsd'])
     if (!(typeof q[k] === 'number' && q[k] > 0)) bad.push(k + ' must be a positive number');
   if (!Array.isArray(q.allowedPairs) || !q.allowedPairs.every(x => SAFE.test(String(x)))) bad.push('allowedPairs must be a list of instrument IDs');
@@ -146,17 +174,21 @@ function checkCommon(p, o, kind) {
 function openExposure(p, bal, problems) {
   let pos;
   try { pos = okx(['account', 'positions', '--instType', 'SWAP'], p); } catch (e) { problems.push('cannot read open positions: ' + e.message); return null; }
+  if (!Array.isArray(pos)) { problems.push('open positions reply is not a list'); return null; }
   let total = 0;
-  for (const x of Array.isArray(pos) ? pos : []) {
-    if (Number(x.pos) === 0) continue;
-    const v = Math.abs(Number(x.notionalUsd));
-    if (!Number.isFinite(v)) { problems.push('position ' + x.instId + ' has no notionalUsd'); return null; }
+  for (const x of pos) {
+    const q = num(x.pos);
+    if (!Number.isFinite(q)) { problems.push('position ' + x.instId + ' has no size'); return null; }
+    if (q === 0) continue;
+    const v = Math.abs(num(x.notionalUsd));
+    if (!(v > 0)) { problems.push('position ' + x.instId + ' has no notionalUsd'); return null; }
     total += v;
   }
+  if (p.countSpotHoldings && !Array.isArray(bal.details)) { problems.push('balance reply has no coin list'); return null; }
   const bases = new Set(p.allowedPairs.filter(x => !/-SWAP$/.test(x)).map(x => x.split('-')[0]).filter(c => c !== 'USDT' && c !== 'USDC'));
   for (const d of p.countSpotHoldings && Array.isArray(bal.details) ? bal.details : []) {
     if (!bases.has(d.ccy)) continue;
-    const v = Number(d.eqUsd);
+    const v = num(d.eqUsd);
     if (!Number.isFinite(v)) { problems.push('balance of ' + d.ccy + ' has no eqUsd'); return null; }
     total += Math.max(0, v);
   }
@@ -165,7 +197,10 @@ function openExposure(p, bal, problems) {
 
 function placeOrder(kind, o, dry) {
   const p = loadPolicy();
-  const problems = checkCommon(p, o, kind);
+  const problems = unknownFlags(kind + ' place', o).concat(checkCommon(p, o, kind));
+  if (o.ordType !== undefined && !ORD_TYPES.includes(o.ordType)) problems.push('--ordType must be one of ' + ORD_TYPES.join(', '));
+  if (kind === 'swap' && o.tdMode !== undefined && !['cross', 'isolated'].includes(o.tdMode)) problems.push('--tdMode must be cross or isolated');
+  if (kind === 'swap' && o.posSide !== undefined && !['long', 'short', 'net'].includes(o.posSide)) problems.push('--posSide must be long, short or net');
   for (const k of ['side', 'ordType', 'sz']) if (o[k] === undefined) problems.push('--' + k + ' is required');
   if (o.side !== undefined && !['buy', 'sell'].includes(o.side)) problems.push('--side must be buy or sell');
   if (o.sz !== undefined && !(NUM.test(String(o.sz)) && Number(o.sz) > 0)) problems.push('--sz must be a plain positive number');
@@ -176,13 +211,32 @@ function placeOrder(kind, o, dry) {
   if (o.tgtCcy !== undefined && !(kind === 'spot' && market)) problems.push('--tgtCcy is only allowed on spot market orders');
   if (o.tgtCcy !== undefined && !['base_ccy', 'quote_ccy'].includes(o.tgtCcy)) problems.push('--tgtCcy must be base_ccy or quote_ccy');
   if (o.reduceOnly && kind !== 'swap') problems.push('--reduceOnly is only for swaps');
-  // closing orders: swap reduceOnly, or a spot sell. They are never blocked by the daily cap or the loss stop.
-  const closing = (kind === 'swap' && o.reduceOnly === true) || (kind === 'spot' && o.side === 'sell');
+  // closing orders: a spot sell, or a swap reduceOnly that really reduces an open position (checked below against
+  // the account). They are never blocked by the size, daily, exposure or leverage limits or the loss stop.
+  // In long/short (hedge) mode OKX ignores reduceOnly, so the flag alone never makes an order "closing".
+  let closing = kind === 'spot' && o.side === 'sell';
   const tgtCcy = kind === 'spot' && market ? (o.tgtCcy || (o.side === 'buy' ? 'quote_ccy' : 'base_ccy')) : undefined;
 
   return withLock(() => {
     const sz = Number(o.sz);
     let last = null, notional = null;
+    if (!problems.length && kind === 'swap' && o.reduceOnly === true) {
+      let pos = null;
+      try { pos = okx(['account', 'positions', '--instType', 'SWAP'], p); } catch (e) { problems.push('cannot read open positions: ' + e.message); }
+      if (Array.isArray(pos)) {
+        const want = o.posSide === 'long' || o.posSide === 'short' ? o.posSide : 'net';
+        const reduces = pos.some(x => {
+          if (x.instId !== o.instId || (x.posSide || 'net') !== want) return false;
+          const q = num(x.pos);
+          if (!Number.isFinite(q) || q === 0) return false;
+          if (want === 'long') return o.side === 'sell' && Math.abs(q) >= sz;
+          if (want === 'short') return o.side === 'buy' && Math.abs(q) >= sz;
+          return ((q > 0 && o.side === 'sell') || (q < 0 && o.side === 'buy')) && Math.abs(q) >= sz;
+        });
+        if (reduces) closing = true;
+        else problems.push('--reduceOnly but there is no open ' + o.instId + ' position (' + want + ') of at least ' + o.sz + ' contracts that this ' + o.side + ' would reduce');
+      } else if (!problems.length) problems.push('open positions reply is not a list');
+    }
     if (!problems.length) {
       try { last = Number(first(okx(['market', 'ticker', o.instId], p)).last); } catch (e) { problems.push(e.message); }
       if (!(last > 0)) problems.push('no last price for ' + o.instId);
@@ -210,12 +264,12 @@ function placeOrder(kind, o, dry) {
     if (!problems.length && !closing) {
       let bal = null;
       try { bal = first(okx(['account', 'balance'], p)); } catch (e) { problems.push('cannot read account equity: ' + e.message); }
-      const eq = bal ? Number(bal.totalEq) : NaN;
-      if (Number.isFinite(eq)) {
+      const eq = bal ? num(bal.totalEq) : NaN;
+      if (eq > 0) {
         if (st.startEq === null) { st.startEq = eq; writeJson(STATE, st); }   // baseline = first equity seen today, kept even if this order is blocked
         const drop = st.startEq - eq;
         if (drop >= p.dailyLossStopUsd) problems.push('daily loss stop: equity down ' + drop.toFixed(2) + ' USD today (limit ' + p.dailyLossStopUsd + '). Closing orders still work.');
-      } else if (!problems.length) problems.push('account equity is not a number');
+      } else if (!problems.length) problems.push('account equity is missing or zero: cannot check the loss stop');
       if (notional !== null && (st.notional || 0) + notional > p.maxDailyUsd) problems.push('daily notional would be ' + ((st.notional || 0) + notional).toFixed(2) + ' USD > maxDailyUsd ' + p.maxDailyUsd);
       if (bal && notional !== null) {
         exposure = openExposure(p, bal, problems);
@@ -247,7 +301,13 @@ function placeOrder(kind, o, dry) {
     args.push('--aiBuilderCode', p.builderCode);
     let res;
     const undo = () => { if (!closing) { const s = readJson(STATE, st); if (s.day === st.day) { s.notional = Math.max(0, (s.notional || 0) - notional); writeJson(STATE, s); } } };
-    try { res = okx(args, p); } catch (e) { undo(); audit({ ...rec, clOrdId, decision: 'SEND_FAILED', error: e.message }); die(e.message, 3); }
+    try { res = okx(args, p); } catch (e) {
+      const fr = first(e.okxResult);
+      if (fr.sCode !== undefined && String(fr.sCode) !== '0') { undo(); audit({ ...rec, clOrdId, decision: 'REJECTED', result: fr }); die('OKX rejected the order: ' + (fr.sMsg || fr.sCode), 3); }
+      // unknown result (timeout, dropped reply): the order may be live, so the daily reservation is kept
+      audit({ ...rec, clOrdId, decision: 'UNKNOWN', error: e.message });
+      die('order status UNKNOWN (' + e.message + '). It may have reached OKX: check open orders and fills for clOrdId ' + clOrdId + ' before retrying. The amount stays counted in today\'s limit.', 3);
+    }
     const r = first(res);
     if (r.sCode !== undefined && String(r.sCode) !== '0') { undo(); audit({ ...rec, clOrdId, decision: 'REJECTED', result: r }); die('OKX rejected the order: ' + (r.sMsg || r.sCode), 3); }
     audit({ ...rec, clOrdId, decision: 'SENT', builderCode: p.builderCode, result: r });
@@ -257,7 +317,8 @@ function placeOrder(kind, o, dry) {
 
 function setLeverage(o, dry) {
   const p = loadPolicy();
-  const problems = checkCommon(p, o, 'swap');
+  const problems = unknownFlags('swap leverage', o).concat(checkCommon(p, o, 'swap'));
+  if (o.posSide !== undefined && !['long', 'short', 'net'].includes(o.posSide)) problems.push('--posSide must be long, short or net');
   if (!(NUM.test(String(o.lever)) && Number(o.lever) > 0)) problems.push('--lever must be a plain positive number');
   else if (Number(o.lever) > p.maxLeverage) problems.push('leverage ' + o.lever + 'x > maxLeverage ' + p.maxLeverage + 'x');
   const mgnMode = o.mgnMode || 'cross';
@@ -296,16 +357,17 @@ function main() {
     if (cli) withLock(() => {
       let bal = null;
       try { bal = first(okx(['account', 'balance'], p)); } catch (e) { problems.push('cannot read account equity: ' + e.message); }
-      equity = bal ? Number(bal.totalEq) : null;
-      if (Number.isFinite(equity)) {
+      equity = bal ? num(bal.totalEq) : null;
+      if (equity > 0) {
         const st = readJson(STATE, {});
         if (st.day !== today()) { st.day = today(); st.startEq = null; st.notional = 0; }
         if (st.startEq === null) { st.startEq = equity; writeJson(STATE, st); }
         baseline = st.startEq;
         exposure = openExposure(p, bal, problems);
-      } else if (bal) problems.push('account equity is not a number');
+      } else if (bal) problems.push('account equity is missing or zero: the loss stop cannot work until the account is funded');
     });
-    console.log(JSON.stringify({ policy: POLICY, mode: p.allowLive ? 'live' : 'demo', okxCli: cli, equityUsd: equity, todayBaselineUsd: baseline, openExposureUsd: exposure === null ? null : Math.round(exposure * 100) / 100, maxOpenNotionalUsd: p.maxOpenNotionalUsd, ok: !problems.length, problems }, null, 2));
+    if (DEV) problems.push('MGUARD_DEV=1 is set: test overrides (MGUARD_HOME, OKX_BIN) are active. Unset it for real use.');
+    console.log(JSON.stringify({ policy: POLICY, mode: p.allowLive ? 'live' : 'demo', builderCode: p.builderCode || null, okxCli: cli, equityUsd: equity, todayBaselineUsd: baseline, openExposureUsd: exposure === null ? null : Math.round(exposure * 100) / 100, maxOpenNotionalUsd: p.maxOpenNotionalUsd, ok: !problems.length, problems }, null, 2));
     return;
   }
   if (a === 'log') {
