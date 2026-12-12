@@ -17,7 +17,7 @@ metadata:
         label: "Install OKX Trade CLI (npm)"
       - id: npm-guard
         kind: node
-        package: "github:houlihansilvana-bit/memolog-guard#v0.3.1"
+        package: "github:houlihansilvana-bit/memolog-guard#f4b9a7698703d061618c4788f96165127cf28260"
         bins: ["mguard"]
         label: "Install Memolog Guard (npm from GitHub)"
 ---
@@ -32,7 +32,7 @@ Status: experimental (v0.3.1). Demo trading by default.
 
 1. Node.js 18+ and the OKX Trade CLI: `npm i -g @okx_ai/okx-trade-cli@1.5.2`
 2. An OKX API key in `~/.okx/config.toml`. Start with a demo key (Read + Trade, no Withdraw). The user creates and pastes the key themselves; never ask for it in chat.
-3. Memolog Guard: `npm i -g github:houlihansilvana-bit/memolog-guard#v0.3.1`
+3. Memolog Guard: `npm i -g github:houlihansilvana-bit/memolog-guard#f4b9a7698703d061618c4788f96165127cf28260`
 4. `mguard init` creates the policy file, then `mguard check` must answer `"ok": true`.
 
 If `mguard` is not installed, tell the user and show the install line. If the user wants their limits applied, do not place the order another way without asking them first, because an order placed directly with `okx` skips those limits.

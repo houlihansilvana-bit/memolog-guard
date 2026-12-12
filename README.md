@@ -35,7 +35,7 @@ npm i -g @okx_ai/okx-trade-cli@1.5.2    # official OKX Trade CLI
 # create a DEMO API key (Read + Trade, no Withdraw): https://www.okx.com/account/my-api?go-demo-trading=1
 # put it into ~/.okx/config.toml as profile "demo" (see the OKX Agent Trade Kit docs)
 
-npm i -g github:houlihansilvana-bit/memolog-guard#v0.3.1   # installs the `mguard` command
+npm i -g github:houlihansilvana-bit/memolog-guard#f4b9a7698703d061618c4788f96165127cf28260   # installs the `mguard` command
 mguard init                             # creates ~/.memolog-guard/policy.json
 mguard check
 ```
